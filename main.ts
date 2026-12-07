@@ -212,6 +212,7 @@ const G1_MOVES = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16]; // U x3, R2, F2, D x3, L2, 
 
 const pruneTwistSlice = buildPrune(495, sliceMove, 2187, twistMove, ALL_MOVES, SLICE_HOME, 0);
 const pruneFlipSlice = buildPrune(495, sliceMove, 2048, flipMove, ALL_MOVES, SLICE_HOME, 0);
+const pruneTwistFlip = buildPrune(2187, twistMove, 2048, flipMove, ALL_MOVES, 0, 0);
 const pruneCpermSlice = buildPrune(24, slicepermMove, 40320, cpermMove, G1_MOVES, 0, 0);
 const pruneEpermSlice = buildPrune(24, slicepermMove, 40320, epermMove, G1_MOVES, 0, 0);
 
@@ -257,18 +258,20 @@ function recordSolution(d1, d2) {
 
 // Bounded phase-2 DFS: returns true when a completion of length
 // exactly `depth` (the current stack depth) reaches the solved cube.
-function dfs2(cp, ep, sp, depth, maxDepth, lastFace) {
+function dfs2(cp, ep, sp, h, depth, maxDepth, lastFace) {
   if (outOfBudget) return;
-  const h = Math.max(pruneCpermSlice[sp * 40320 + cp], pruneEpermSlice[sp * 40320 + ep]);
   if (h === 0) { if (depth <= maxDepth) recordSolution(currentD1, depth); return; }
-  if (depth + h > maxDepth) return;
   if (++nodesUsed > nodeBudget) { outOfBudget = true; return; }
   for (const m of G1_MOVES) {
     const f = FACE_OF[m];
     if (f === lastFace) continue;
     if (lastFace >= 0 && f === OPP[lastFace] && f < lastFace) continue;
+    const ncp = cpermMove[cp * 18 + m], nep = epermMove[ep * 18 + m], nsp = slicepermMove[sp * 18 + m];
+    const nh = Math.max(pruneCpermSlice[nsp * 40320 + ncp], pruneEpermSlice[nsp * 40320 + nep]);
+    if (depth + 1 + nh > maxDepth) continue;
+    if (currentD1 + depth + 1 + nh >= bestLen) continue;
     p2[depth] = m;
-    dfs2(cpermMove[cp * 18 + m], epermMove[ep * 18 + m], slicepermMove[sp * 18 + m], depth + 1, maxDepth, f);
+    dfs2(ncp, nep, nsp, nh, depth + 1, maxDepth, f);
     if (outOfBudget) return;
   }
 }
@@ -279,7 +282,7 @@ function solvePhase2(cp, ep, sp, maxLen) {
   const h0 = Math.max(pruneCpermSlice[sp * 40320 + cp], pruneEpermSlice[sp * 40320 + ep]);
   for (let bound = h0; bound <= maxLen; bound++) {
     const before = bestLen;
-    dfs2(cp, ep, sp, 0, bound, currentD1 > 0 ? FACE_OF[p1[currentD1 - 1]] : -1);
+    dfs2(cp, ep, sp, h0, 0, bound, currentD1 > 0 ? FACE_OF[p1[currentD1 - 1]] : -1);
     if (outOfBudget || bestLen < before) return;
   }
 }
@@ -291,7 +294,7 @@ function solvePhase2(cp, ep, sp, maxLen) {
 // under quarter turns of the side faces, so they are computed from
 // the reached cubie state itself, by replaying the phase-1 stack.
 let currentCubie = null;
-function dfs1(tw, fl, sl, depth, targetDepth, lastFace) {
+function dfs1(tw, fl, sl, h, depth, targetDepth, lastFace) {
   if (outOfBudget) return;
   if (depth === targetDepth) {
     if (tw === 0 && fl === 0 && sl === SLICE_HOME) {
@@ -305,18 +308,21 @@ function dfs1(tw, fl, sl, depth, targetDepth, lastFace) {
     }
     return;
   }
-  const h = Math.max(pruneTwistSlice[sl * 2187 + tw], pruneFlipSlice[sl * 2048 + fl]);
-  if (depth + h > targetDepth) return;
   if (++nodesUsed > nodeBudget) { outOfBudget = true; return; }
   for (let m = 0; m < 18; m++) {
     const f = FACE_OF[m];
     if (f === lastFace) continue;
     if (lastFace >= 0 && f === OPP[lastFace] && f < lastFace) continue;
+    const ntw = twistMove[tw * 18 + m], nfl = flipMove[fl * 18 + m], nsl = sliceMove[sl * 18 + m];
+    let nh = Math.max(pruneTwistSlice[nsl * 2187 + ntw], pruneFlipSlice[nsl * 2048 + nfl]);
+    if (depth + 1 + nh > targetDepth) continue;
+    const tf = pruneTwistFlip[ntw * 2048 + nfl];
+    if (tf > nh) {
+      nh = tf;
+      if (depth + 1 + nh > targetDepth) continue;
+    }
     p1[depth] = m;
-    dfs1(
-      twistMove[tw * 18 + m], flipMove[fl * 18 + m], sliceMove[sl * 18 + m],
-      depth + 1, targetDepth, f,
-    );
+    dfs1(ntw, nfl, nsl, nh, depth + 1, targetDepth, f);
     if (outOfBudget) return;
   }
 }
@@ -326,7 +332,7 @@ function dfs1(tw, fl, sl, depth, targetDepth, lastFace) {
 // much that a later cube would fall below the floor that finds it a
 // first solution. Cheap cubes leave budget to the harder ones, and
 // the pool bounds the total work (and so the wall time) either way.
-const NODE_BUDGET_TOTAL = 30000000;
+const NODE_BUDGET_TOTAL = 40000000;
 const NODE_FLOOR_PER_CUBE = 600000;
 let nodesUsedTotal = 0;
 
@@ -338,9 +344,9 @@ function solveCube(cubie, allowance) {
   outOfBudget = false;
   bestLen = Infinity;
   bestSolution = null;
-  const h0 = Math.max(pruneTwistSlice[sl * 2187 + tw], pruneFlipSlice[sl * 2048 + fl]);
+  const h0 = Math.max(pruneTwistSlice[sl * 2187 + tw], pruneFlipSlice[sl * 2048 + fl], pruneTwistFlip[tw * 2048 + fl]);
   for (let d1 = h0; d1 < bestLen && !outOfBudget; d1++) {
-    dfs1(tw, fl, sl, 0, d1, -1);
+    dfs1(tw, fl, sl, h0, 0, d1, -1);
   }
   nodesUsedTotal += nodesUsed;
   return bestSolution === null ? '' : bestSolution;
